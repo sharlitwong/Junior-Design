@@ -30,7 +30,14 @@
 #define PARTNER_TEST_BUTTON 39   // stands in for Indigo: sends their forward command
 #define START_DEMO_BUTTON   21   // partner demo: our bot blinks, then sends indigo-forward
 
-// digit sent after TEAM_TAG for each button (RX: '1'-'7' moves, '8' lane following, '9' start demo)
+// track run start buttons (label them on the breadboard!)
+#define SOLO1_BUTTON  6    // solo track, Bot #1 route (red lane)
+#define SOLO2_BUTTON  17   // solo track, Bot #2 route (blue lane)
+#define DUO1_BUTTON   15   // duo track as Bot #1 (RX doesn't do duo yet)
+#define DUO2_BUTTON   16   // duo track as Bot #2 (RX doesn't do duo yet)
+
+// character sent after TEAM_TAG for each button
+// (RX: '1'-'7' moves, '8' lane following, '9' start demo, 'A'/'B' solo, 'C'/'D' duo)
 #define UP_COMMAND    '1'
 #define DOWN_COMMAND  '2'
 #define CW_COMMAND    '3'
@@ -40,6 +47,10 @@
 #define TURN_LEFT_COMMAND '7'
 #define START_DEMO_COMMAND '9'   // RX blinks, then tells Indigo to move forward
 #define PARTNER_TEST_COMMAND 'P'   // marker only; loop() sends PARTNER_FORWARD instead of a tag
+#define SOLO1_COMMAND 'A'
+#define SOLO2_COMMAND 'B'
+#define DUO1_COMMAND  'C'
+#define DUO2_COMMAND  'D'
 
 // what Indigo sends us (exact string from the shared doc)
 #define PARTNER_FORWARD "bluesClues-forward"
@@ -111,8 +122,20 @@ void IRAM_ATTR handleCCWISR()  {
 void IRAM_ATTR handlePartnerTestISR() { 
     queueCommand(PARTNER_TEST_COMMAND); 
 }
-void IRAM_ATTR handleStartDemoISR() { 
-    queueCommand(START_DEMO_COMMAND); 
+void IRAM_ATTR handleStartDemoISR() {
+    queueCommand(START_DEMO_COMMAND);
+}
+void IRAM_ATTR handleSolo1ISR() {
+    queueCommand(SOLO1_COMMAND);
+}
+void IRAM_ATTR handleSolo2ISR() {
+    queueCommand(SOLO2_COMMAND);
+}
+void IRAM_ATTR handleDuo1ISR() {
+    queueCommand(DUO1_COMMAND);
+}
+void IRAM_ATTR handleDuo2ISR() {
+    queueCommand(DUO2_COMMAND);
 }
 
 State currentState = FORWARD;
@@ -147,6 +170,10 @@ void setup() {
     pinMode(CCW_BUTTON, INPUT_PULLUP);
     pinMode(PARTNER_TEST_BUTTON, INPUT_PULLUP);
     pinMode(START_DEMO_BUTTON, INPUT_PULLUP);
+    pinMode(SOLO1_BUTTON, INPUT_PULLUP);
+    pinMode(SOLO2_BUTTON, INPUT_PULLUP);
+    pinMode(DUO1_BUTTON, INPUT_PULLUP);
+    pinMode(DUO2_BUTTON, INPUT_PULLUP);
 
     attachInterrupt(digitalPinToInterrupt(UP_BUTTON), handleUpISR, FALLING); //GPIO pin, ISR, event
     attachInterrupt(digitalPinToInterrupt(DOWN_BUTTON), handleDownISR, FALLING); //GPIO pin, ISR, event
@@ -157,6 +184,10 @@ void setup() {
     attachInterrupt(digitalPinToInterrupt(CCW_BUTTON), handleCCWISR, FALLING);
     attachInterrupt(digitalPinToInterrupt(PARTNER_TEST_BUTTON), handlePartnerTestISR, FALLING);
     attachInterrupt(digitalPinToInterrupt(START_DEMO_BUTTON), handleStartDemoISR, FALLING);
+    attachInterrupt(digitalPinToInterrupt(SOLO1_BUTTON), handleSolo1ISR, FALLING);
+    attachInterrupt(digitalPinToInterrupt(SOLO2_BUTTON), handleSolo2ISR, FALLING);
+    attachInterrupt(digitalPinToInterrupt(DUO1_BUTTON), handleDuo1ISR, FALLING);
+    attachInterrupt(digitalPinToInterrupt(DUO2_BUTTON), handleDuo2ISR, FALLING);
 }
 
 void loop() {
