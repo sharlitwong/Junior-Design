@@ -45,7 +45,7 @@ public:
             stepStart_ = millis();
             step_ = 1;
             break;
-        case 1:                                   // after 50 ms: read ambient, red LED on
+        case 1:                                   // after SETTLE_MS (15 ms): read ambient, red LED on
             if (millis() - stepStart_ >= SETTLE_MS) {
                 newAmbient_ = readVoltage();
                 allOff();
@@ -54,7 +54,7 @@ public:
                 step_ = 2;
             }
             break;
-        case 2:                                   // after 50 ms: read red, yellow LED on
+        case 2:                                   // after SETTLE_MS (15 ms): read red, yellow LED on
             if (millis() - stepStart_ >= SETTLE_MS) {
                 newRed_ = readVoltage();
                 allOff();
@@ -63,7 +63,7 @@ public:
                 step_ = 3;
             }
             break;
-        case 3:                                   // after 50 ms: read yellow, blue LED on
+        case 3:                                   // after SETTLE_MS (15 ms): read yellow, blue LED on
             if (millis() - stepStart_ >= SETTLE_MS) {
                 newYellow_ = readVoltage();
                 allOff();
@@ -72,7 +72,7 @@ public:
                 step_ = 4;
             }
             break;
-        case 4:                                   // after 50 ms: read blue, publish all four
+        case 4:                                   // after SETTLE_MS (15 ms): read blue, publish all four
             if (millis() - stepStart_ >= SETTLE_MS) {
                 newBlue_ = readVoltage();
                 allOff();

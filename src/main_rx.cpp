@@ -56,7 +56,7 @@ FOR RECEIVING WEBSOCKET STATES
 
 /******************************BATTERY*****************************************/
 // battery: every 30 s, if more than half of the readings were below this voltage,
-// the battery is low and the LED blinks red
+// the battery is low and the LED blinks the current state's color
 const float BATTERY_EMPTY_V = 6.5f;
 const unsigned long BATTERY_WINDOW_MS = 30000;
 Battery battery(BMS_PIN, BAT_R_TOP, BAT_R_BOTTOM);
@@ -68,10 +68,8 @@ Distance distance(ADC_PIN, LED_EN);
 const bool DISTANCE_STOP = true;
 
 // The color sensors are read only while lane following (FOLLOW_LANE), or always when
-// COLOR_TEST = true (also prints the surfaces). ColorSensor::update() blocks for 400 ms
-// (eight delay(50)s), so with both sensors loop() takes ~1 s: the websocket handshake
-// times out (5 s) and the connection can drop while they're being read.
-// TODO: rewrite update() without delay() so the sensors can run all the time.
+// COLOR_TEST = true (also prints the surfaces). ColorSensor::update() is non-blocking
+// (one step every 15 ms, a full set of readings every ~60 ms), so it doesn't slow loop()
 const bool COLOR_TEST = false;
 
 // false = turn off the 20x/s drive/battery status line, so websocket prints are easy to read
@@ -149,6 +147,13 @@ enum State {
     NUM_STATES
 };
 
+enum Bot {
+    BOT1,
+    BOT2
+};
+
+Bot currentBot = BOT1;
+
 // State currentState = FORWARD;
 // State currentState = TIMED_TEST ? STOP : FORWARD;
 // State currentState = STOP;
@@ -207,10 +212,13 @@ void onWebSocketMessage(const String& message) {
           if(message_end > message_open) {
             String value = message.substring(message_open, message_end); //inclusive, uninclusive
             const int taglen = strlen(TEAM_TAG);
-            Serial.printf("[WS]   command: \"%s\"\n", value.c_str());
+            Serial.printf("[WS]   command: \"%s\"\n", value.c_str()); 
 
             if(value == PARTNER_FORWARD) {
               // from the partner team: drive forward 5 s, then stop (FORWARD5 handles the timing)
+            //   rgb.setPixelColor(0, rgb.Color(255, 60, 0));
+            //   rgb.setPixelColor(0, rgb.Color(60, 255, 0));
+            //   rgb.setPixelColor(0, rgb.Color(0, 255, 60));
               Serial.println("Partner command: forward 5 s");
               currentState = FORWARD5;
             }
@@ -339,7 +347,7 @@ void loop() {
         currentState = static_cast<State>((currentState + 1) % NUM_STATES);
     }
 
-    if(DISTANCE_STOP && distance.delta() > 0.350) {
+    if(DISTANCE_STOP && distance.delta() > 0.500) {
         currentState = STOP;
     }
 
@@ -418,6 +426,7 @@ void loop() {
         }
     }
 
+    // **STATE MACHINE**
     switch (currentState) {
     case FORWARD:
         // e.g. red FORWARD
@@ -469,7 +478,7 @@ void loop() {
         rgb.setPixelColor(0, rgb.Color(150, 150, 150));
         break;
 
-    case BLINK: {
+    case BLINK: 
         // white blink, State 9 (start demo is BLUESCLUES:9)
         drive.stop();                                         // don't move while blinking
         bool on = ((millis() - stateStart) / 250) % 2 == 0;   // flips every 250 ms
@@ -484,7 +493,6 @@ void loop() {
             currentState = STOP;
         }
         break;
-    }
 
     case FORWARD5:
         // LED off, forward for 5 s, State 10
@@ -501,6 +509,49 @@ void loop() {
     default:
         // shouldn't happen
         break;
+    }
+
+    enum BOT1_states {
+        step1, // cross board (drive forward to the wall)
+        step2, // turn 180 degrees
+        step3, // drive forward until find our lane
+        step4, //turn to face along the lane
+        step5, //follow the lane until wall
+        step6, //turn toward the yellow line
+        step7, //drive untill find yellow
+        step8, //follow yellow until wall
+        step9, //turn toward start point
+        step10, //drive back to the wall near the start point
+        step11 //stop done
+    };
+
+    BOT1_states currentBot1State = step1;
+
+    if (currentBot == BOT1) {
+        switch(currentBot1State) {
+            case(step1):
+                while (currentState != STOP) {
+                    currentState = FORWARD;
+                }
+                currentBot1State = step2;
+                break;
+            case(step2):
+                //pivot CW until turned 180 degrees 
+                if (millis() - stateStart >= 5000) currentState = PIVOTCW;
+                else currentBot1State = step3;
+                break;
+            case(step3):
+                while (surface1 != color1.RED || surface2 != color2.RED) {
+                    currentState = FORWARD;
+                }
+                currentState = FOLLOW_LANE;
+                currentBot1State = step4;
+                break;
+            case(step4):
+            default:
+                break;
+        } 
+    
     }
 
     // low battery: the state color blinks (0.5 s on, 0.5 s off) instead of staying solid.
