@@ -21,7 +21,7 @@ private:
 
     static const int BASE_SPEED = 1000;
     static const int MIN_STEER  = 200;                  // ~0.2 x BASE_SPEED
-    static const int MAX_STEER  = 600;                  // ~0.6 x BASE_SPEED
+    static const int MAX_STEER  = 400;//was 600 before                  // ~0.6 x BASE_SPEED
     static constexpr float STEER_RATE = 1100.0f;        // ~1.1 x BASE_SPEED
     static const unsigned long LOST_MS = 300;      
 };

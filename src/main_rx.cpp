@@ -156,7 +156,7 @@ enum Bot {
     BOT2
 };
 
-Bot currentBot = BOT1;
+// Bot currentBot = BOT1;
 
 // State currentState = FORWARD;
 // State currentState = TIMED_TEST ? STOP : FORWARD;
