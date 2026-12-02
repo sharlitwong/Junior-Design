@@ -14,6 +14,7 @@ FOR RECEIVING WEBSOCKET STATES
 #include <color.h>
 #include <battery.h>
 #include <Preferences.h>   // saves the learned motor speeds in flash across reboots
+#include <solonav.h>
 
 /************************PIN DEFINITIONS***************************************/
 #define TEAM_TAG "BLUESCLUES:"
@@ -119,6 +120,8 @@ void saveLearnedSpeeds() {
 
 /**************************LANE FOLLOWING**************************************/
 LaneFollower lane(drive);     
+// SoloNav solo(drive, lane, distance, surface1, surface2, SoloNav::BOT1); //BOT1 starts from blue
+SoloNav solo(drive, lane, distance, surface1, surface2, SoloNav::BOT2); //BOT2 starts from red
 
 const char* surfaceName(ColorSensor::Surface s) {
     switch (s) {
@@ -141,9 +144,10 @@ enum State {
     STOP,           //5
     TURN_RIGHT,     //6
     TURN_LEFT,      //7
-    FOLLOW_LANE,    //8 //TODO: Since a new state is added, have to modify the button pressed and Websocket number of states
-    BLINK,
-    FORWARD5,
+    FOLLOW_LANE,    //8
+    BLINK,          //9
+    FORWARD5,       //10
+    SOLO_NAV,       //11
     NUM_STATES
 };
 
@@ -152,12 +156,12 @@ enum Bot {
     BOT2
 };
 
-Bot currentBot = BOT1;
+// Bot currentBot = BOT1;
 
 // State currentState = FORWARD;
 // State currentState = TIMED_TEST ? STOP : FORWARD;
 // State currentState = STOP;
-State currentState = FOLLOW_LANE;   // was: State currentState = STOP;
+State currentState = SOLO_NAV;   // was: State currentState = STOP;
 unsigned long stateStart = 0;   // millis() when the current state began
 // true only when BLINK was started by the TX start-demo button (BLUESCLUES:9),
 // so cycling into BLINK with the onboard button doesn't make Indigo move
@@ -235,6 +239,10 @@ void onWebSocketMessage(const String& message) {
                 currentState = BLINK;
                 sendAfterBlink = true;
               }
+              else if(digit == '0') {
+                Serial.println("Start solo navigation");
+                currentState = SOLO_NAV;
+              }
               else {
                 Serial.println("[WS]   unknown digit, ignored");
               }
@@ -297,7 +305,7 @@ void setup() {
 void loop() {
     drive.update(); // every loop()
     distance.update();
-    if (COLOR_TEST || currentState == FOLLOW_LANE) {
+    if (COLOR_TEST || currentState == FOLLOW_LANE || currentState == SOLO_NAV) {
         color1.update();
         color2.update();
         surface1 = color1.readSurface();
@@ -347,7 +355,7 @@ void loop() {
         currentState = static_cast<State>((currentState + 1) % NUM_STATES);
     }
 
-    if(DISTANCE_STOP && distance.delta() > 0.500) {
+    if(DISTANCE_STOP && currentState != SOLO_NAV && distance.delta() > 0.500) {
         currentState = STOP;
     }
 
@@ -395,6 +403,7 @@ void loop() {
 
     static State lastPrinted = NUM_STATES;   // impossible value, so the first pass prints
     if (currentState != lastPrinted) {
+        if (currentState == SOLO_NAV) solo.start();
         lastPrinted = currentState;
         stateStart = millis();
         Serial.print("State ");
@@ -428,35 +437,35 @@ void loop() {
 
     // **STATE MACHINE**
     switch (currentState) {
-    case FORWARD:
+    case FORWARD://RED
         // e.g. red FORWARD
         // Serial.println("State 1");
         drive.setWheelSpeeds(1500, 1500);     // was motors.moveForward(100, 100)
-        rgb.setPixelColor(0, rgb.Color(150, 0, 0));
+        rgb.setPixelColor(0, rgb.Color(150, 0, 0)); 
         break;
 
-    case BACKWARD:
+    case BACKWARD: //ORANGE
         // e.g. orange BACKWARD
         // Serial.println("State 2");
         drive.setWheelSpeeds(-1500, -1500);   // was motors.moveBackward(100, 100)
         rgb.setPixelColor(0, rgb.Color(255, 60, 0));
         break;
 
-    case PIVOTCW:
+    case PIVOTCW: //YELLOW
         // e.g. yellow PIVOT CW
         // Serial.println("State 3");
         drive.setWheelSpeeds(800, -800);       // was motors.pivotCW(100)
         rgb.setPixelColor(0, rgb.Color(150, 60, 0));
         break;
 
-    case PIVOTCCW:
+    case PIVOTCCW: //GREEN
         // e.g. green PIVOT CCW
         // Serial.println("State 4");
         drive.setWheelSpeeds(-800, 800);       // was motors.pivotCCW(100)
         rgb.setPixelColor(0, rgb.Color(0, 150, 0));
         break;
 
-    case STOP:
+    case STOP: //BLUE
         // e.g. blue STOP 
         // Serial.println("State 5");
         rgb.setPixelColor(0, rgb.Color(0, 0, 150));
@@ -464,7 +473,7 @@ void loop() {
         lane.reset();
         break;
 
-    case TURN_LEFT:
+    case TURN_LEFT: //PURPLE
         // e.g. purple TURN LEFT
         // Serial.println("State 6");
         drive.setWheelSpeeds(TURN_INNER, TURN_SPEED);   // left wheel on the inside of the curve
@@ -478,7 +487,7 @@ void loop() {
         rgb.setPixelColor(0, rgb.Color(150, 150, 150));
         break;
 
-    case BLINK: 
+    case BLINK: {
         // white blink, State 9 (start demo is BLUESCLUES:9)
         drive.stop();                                         // don't move while blinking
         bool on = ((millis() - stateStart) / 250) % 2 == 0;   // flips every 250 ms
@@ -493,6 +502,7 @@ void loop() {
             currentState = STOP;
         }
         break;
+    }
 
     case FORWARD5:
         // LED off, forward for 5 s, State 10
@@ -506,53 +516,58 @@ void loop() {
         rgb.setPixelColor(0, rgb.Color(0, 150, 150));
         break;
 
+    case SOLO_NAV:
+        rgb.setPixelColor(0, rgb.Color(200, 0, 50));
+        if (solo.update()) currentState = STOP;
+        break;
+
     default:
         // shouldn't happen
         break;
     }
 
-    enum BOT1_states {
-        step1, // cross board (drive forward to the wall)
-        step2, // turn 180 degrees
-        step3, // drive forward until find our lane
-        step4, //turn to face along the lane
-        step5, //follow the lane until wall
-        step6, //turn toward the yellow line
-        step7, //drive untill find yellow
-        step8, //follow yellow until wall
-        step9, //turn toward start point
-        step10, //drive back to the wall near the start point
-        step11 //stop done
-    };
+    // enum BOT1_states {
+    //     step1, // cross board (drive forward to the wall)
+    //     step2, // turn 180 degrees
+    //     step3, // drive forward until find our lane
+    //     step4, //turn to face along the lane
+    //     step5, //follow the lane until wall
+    //     step6, //turn toward the yellow line
+    //     step7, //drive untill find yellow
+    //     step8, //follow yellow until wall
+    //     step9, //turn toward start point
+    //     step10, //drive back to the wall near the start point
+    //     step11 //stop done
+    // };
 
-    BOT1_states currentBot1State = step1;
+    // BOT1_states currentBot1State = step1;
 
-    if (currentBot == BOT1) {
-        switch(currentBot1State) {
-            case(step1):
-                while (currentState != STOP) {
-                    currentState = FORWARD;
-                }
-                currentBot1State = step2;
-                break;
-            case(step2):
-                //pivot CW until turned 180 degrees 
-                if (millis() - stateStart >= 5000) currentState = PIVOTCW;
-                else currentBot1State = step3;
-                break;
-            case(step3):
-                while (surface1 != color1.RED || surface2 != color2.RED) {
-                    currentState = FORWARD;
-                }
-                currentState = FOLLOW_LANE;
-                currentBot1State = step4;
-                break;
-            case(step4):
-            default:
-                break;
-        } 
+    // if (currentBot == BOT1) {
+    //     switch(currentBot1State) {
+    //         case(step1):
+    //             while (currentState != STOP) {
+    //                 currentState = FORWARD;
+    //             }
+    //             currentBot1State = step2;
+    //             break;
+    //         case(step2):
+    //             //pivot CW until turned 180 degrees 
+    //             if (millis() - stateStart >= 5000) currentState = PIVOTCW;
+    //             else currentBot1State = step3;
+    //             break;
+    //         case(step3):
+    //             while (surface1 != color1.RED || surface2 != color2.RED) {
+    //                 currentState = FORWARD;
+    //             }
+    //             currentState = FOLLOW_LANE;
+    //             currentBot1State = step4;
+    //             break;
+    //         case(step4):
+    //         default:
+    //             break;
+    //     } 
     
-    }
+    // }
 
     // low battery: the state color blinks (0.5 s on, 0.5 s off) instead of staying solid.
     // The states above only set the color; the LED is drawn once here so nothing mixes
