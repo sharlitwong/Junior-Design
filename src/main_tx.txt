@@ -32,8 +32,8 @@
 #define START_DEMO_BUTTON   21   // partner demo: our bot blinks, then sends indigo-forward
 
 // track run start buttons (label them on the breadboard!)
-#define SOLO1_BUTTON  6    // solo track, Bot #1 route (red lane)
-#define SOLO2_BUTTON  17   // solo track, Bot #2 route (blue lane)
+#define SOLO1_BUTTON  6    // solo track, Bot #1 route (blue lane)
+#define SOLO2_BUTTON  17   // solo track, Bot #2 route (red lane)
 #define DUO1_BUTTON   15   // duo track as Bot #1
 #define DUO2_BUTTON   16   // duo track as Bot #2
 #define FAKE_PARTNER_BUTTON 18  // pretends to be the other duo bot: each press sends its next message

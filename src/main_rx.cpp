@@ -251,6 +251,13 @@ void onWebSocketMessage(const String& message) {
                 Serial.println("Start solo navigation");
                 currentState = SOLO_NAV;
               }
+              else if(digit == 'A' || digit == 'B') {
+                // controller SOLO1 / SOLO2 buttons: solo track as Bot #1 (blue lane) / Bot #2 (red lane)
+                Serial.printf("Start solo navigation as Bot #%c\n", digit == 'A' ? '1' : '2');
+                solo.setBot(digit == 'A' ? SoloNav::BOT1 : SoloNav::BOT2);
+                solo.start();   // restarts even if a solo run is already going
+                currentState = SOLO_NAV;
+              }
               else if(digit == 'C' || digit == 'D') {
                 // controller DUO1 / DUO2 buttons: duo track as Bot #1 / Bot #2
                 Serial.printf("Start duo navigation as Bot #%c\n", digit == 'C' ? '1' : '2');
