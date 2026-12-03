@@ -15,6 +15,7 @@ FOR RECEIVING WEBSOCKET STATES
 #include <battery.h>
 #include <Preferences.h>   // saves the learned motor speeds in flash across reboots
 #include <solonav.h>
+#include <duonav.h>
 
 /************************PIN DEFINITIONS***************************************/
 #define TEAM_TAG "BLUESCLUES:"
@@ -80,7 +81,7 @@ const bool DRIVE_DEBUG = true;
 ColorSensor color1(BLINK1_ADC, BLINK1_R, BLINK1_G, BLINK1_B); 
 ColorSensor color2(BLINK2_ADC, BLINK2_R, BLINK2_G, BLINK2_B);
 ColorSensor::Surface surface1;
-ColorSensor::Surface surface2;
+ColorSensor::Surface surface2; 
 
 /********************************MOTORS****************************************/
 Encoder rightEnc(17, 18, true);   // right wheel, flipped so forward counts up A, B
@@ -148,6 +149,7 @@ enum State {
     BLINK,          //9
     FORWARD5,       //10
     SOLO_NAV,       //11
+    DUO_NAV,        //12
     NUM_STATES
 };
 
@@ -161,7 +163,7 @@ enum Bot {
 // State currentState = FORWARD;
 // State currentState = TIMED_TEST ? STOP : FORWARD;
 // State currentState = STOP;
-State currentState = SOLO_NAV;   // was: State currentState = STOP;
+State currentState = STOP;   // start stopped; controller C/D start duo, BLUESCLUES:0 starts solo (was: SOLO_NAV)
 unsigned long stateStart = 0;   // millis() when the current state began
 // true only when BLINK was started by the TX start-demo button (BLUESCLUES:9),
 // so cycling into BLINK with the onboard button doesn't make Indigo move
@@ -193,6 +195,9 @@ Websocket webSocket(
     SERVER_PATH,
     CLIENT_ID
 );
+
+// duo track with Indigo; the controller's DUO1/DUO2 buttons pick which bot we are
+DuoNav duo(drive, lane, distance, surface1, surface2, webSocket, rgb, DuoNav::BOT1);
 
 void onWebSocketMessage(const String& message) {
     Serial.print("[WS] received: ");
@@ -226,6 +231,9 @@ void onWebSocketMessage(const String& message) {
               Serial.println("Partner command: forward 5 s");
               currentState = FORWARD5;
             }
+            else if(duo.handleMessage(value)) {
+              // duo track message from the other bot (handleMessage prints it)
+            }
             else if(value.startsWith(TEAM_TAG) && value.length() == taglen + 1) {
               char digit = value[taglen];
               if(digit >= '1' && digit <= '8') { // '1'-'7' moves, '8' FOLLOW_LANE
@@ -242,6 +250,13 @@ void onWebSocketMessage(const String& message) {
               else if(digit == '0') {
                 Serial.println("Start solo navigation");
                 currentState = SOLO_NAV;
+              }
+              else if(digit == 'C' || digit == 'D') {
+                // controller DUO1 / DUO2 buttons: duo track as Bot #1 / Bot #2
+                Serial.printf("Start duo navigation as Bot #%c\n", digit == 'C' ? '1' : '2');
+                duo.setBot(digit == 'C' ? DuoNav::BOT1 : DuoNav::BOT2);
+                duo.start();
+                currentState = DUO_NAV;
               }
               else {
                 Serial.println("[WS]   unknown digit, ignored");
@@ -305,7 +320,7 @@ void setup() {
 void loop() {
     drive.update(); // every loop()
     distance.update();
-    if (COLOR_TEST || currentState == FOLLOW_LANE || currentState == SOLO_NAV) {
+    if (COLOR_TEST || currentState == FOLLOW_LANE || currentState == SOLO_NAV || currentState == DUO_NAV) {
         color1.update();
         color2.update();
         surface1 = color1.readSurface();
@@ -355,7 +370,7 @@ void loop() {
         currentState = static_cast<State>((currentState + 1) % NUM_STATES);
     }
 
-    if(DISTANCE_STOP && currentState != SOLO_NAV && distance.delta() > 0.500) {
+    if(DISTANCE_STOP && currentState != SOLO_NAV && currentState != DUO_NAV && distance.delta() > 0.500) {
         currentState = STOP;
     }
 
@@ -404,6 +419,7 @@ void loop() {
     static State lastPrinted = NUM_STATES;   // impossible value, so the first pass prints
     if (currentState != lastPrinted) {
         if (currentState == SOLO_NAV) solo.start();
+        if (currentState == DUO_NAV) duo.start();
         lastPrinted = currentState;
         stateStart = millis();
         Serial.print("State ");
@@ -519,6 +535,11 @@ void loop() {
     case SOLO_NAV:
         rgb.setPixelColor(0, rgb.Color(200, 0, 50));
         if (solo.update()) currentState = STOP;
+        break;
+
+    case DUO_NAV:
+        // duo sets the LED itself (normal color, or the start / received / home blinks)
+        if (duo.update()) currentState = STOP;
         break;
 
     default:

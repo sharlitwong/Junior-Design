@@ -7,6 +7,7 @@
 #include <pwm.h>
 #include <esp32_secrets.h>
 #include <websocket.h>
+#include <duonav.h>   // only for the DUO_* message texts, so the fake partner sends exactly what the bot expects
 
 #define TEAM_TAG "BLUESCLUES:"
 
@@ -33,8 +34,9 @@
 // track run start buttons (label them on the breadboard!)
 #define SOLO1_BUTTON  6    // solo track, Bot #1 route (red lane)
 #define SOLO2_BUTTON  17   // solo track, Bot #2 route (blue lane)
-#define DUO1_BUTTON   15   // duo track as Bot #1 (RX doesn't do duo yet)
-#define DUO2_BUTTON   16   // duo track as Bot #2 (RX doesn't do duo yet)
+#define DUO1_BUTTON   15   // duo track as Bot #1
+#define DUO2_BUTTON   16   // duo track as Bot #2
+#define FAKE_PARTNER_BUTTON 18  // pretends to be the other duo bot: each press sends its next message
 
 // character sent after TEAM_TAG for each button
 // (RX: '1'-'7' moves, '8' lane following, '9' start demo, 'A'/'B' solo, 'C'/'D' duo)
@@ -51,9 +53,18 @@
 #define SOLO2_COMMAND 'B'
 #define DUO1_COMMAND  'C'
 #define DUO2_COMMAND  'D'
+#define FAKE_PARTNER_COMMAND 'F'   // marker only; loop() sends the fake partner's next message
 
 // what Indigo sends us (exact string from the shared doc)
 #define PARTNER_FORWARD "bluesClues-forward"
+
+// Fake partner, for testing the duo track without Indigo. Each press of FAKE_PARTNER_BUTTON
+// sends the other bot's next message, in order; after the last one it starts over.
+// Pressing DUO1 (we are Bot #1) or DUO2 (we are Bot #2) picks the list and starts it over.
+const char* FAKE_BOT2_MESSAGES[] = { DUO_RED_FOUND, DUO_BOT2_HOME };            // when we are Bot #1
+const char* FAKE_BOT1_MESSAGES[] = { DUO_BLUE_FOUND, DUO_ACK, DUO_BOT1_HOME };  // when we are Bot #2
+bool fakeIsBot2 = true;   // true = pretend to be Bot #2 (default, until DUO2 is pressed)
+int fakeNext = 0;         // index of the next message to send
 
 volatile char pendingCommand = 0;  // 0 = nothing to send, set by the ISRs
 volatile unsigned long lastInterruptTime = 0;
@@ -137,6 +148,31 @@ void IRAM_ATTR handleDuo1ISR() {
 void IRAM_ATTR handleDuo2ISR() {
     queueCommand(DUO2_COMMAND);
 }
+void IRAM_ATTR handleFakePartnerISR() {
+    queueCommand(FAKE_PARTNER_COMMAND);
+}
+
+const char* fakeMessage(int i) { return fakeIsBot2 ? FAKE_BOT2_MESSAGES[i] : FAKE_BOT1_MESSAGES[i]; }
+int fakeCount() { return fakeIsBot2 ? 2 : 3; }
+
+// prints who the fake partner is pretending to be and what the next press sends
+void printFakeNext() {
+    Serial.printf("[FAKE BOT%c] next press sends message %d of %d: \"%s\"\n",
+                  fakeIsBot2 ? '2' : '1', fakeNext + 1, fakeCount(), fakeMessage(fakeNext));
+}
+
+// sends the fake partner's next message; only moves on if it was really sent
+void sendFakePartnerMessage() {
+    const char* msg = fakeMessage(fakeNext);
+    Serial.printf("[FAKE BOT%c] sending \"%s\" ... ", fakeIsBot2 ? '2' : '1', msg);
+    if (webSocket.sendText(msg)) {
+        Serial.println("sent");
+        fakeNext = (fakeNext + 1) % fakeCount();
+    } else {
+        Serial.println("NOT sent (not authenticated), press again to retry");
+    }
+    printFakeNext();
+}
 
 State currentState = FORWARD;
 
@@ -174,6 +210,7 @@ void setup() {
     pinMode(SOLO2_BUTTON, INPUT_PULLUP);
     pinMode(DUO1_BUTTON, INPUT_PULLUP);
     pinMode(DUO2_BUTTON, INPUT_PULLUP);
+    pinMode(FAKE_PARTNER_BUTTON, INPUT_PULLUP);
 
     attachInterrupt(digitalPinToInterrupt(UP_BUTTON), handleUpISR, FALLING); //GPIO pin, ISR, event
     attachInterrupt(digitalPinToInterrupt(DOWN_BUTTON), handleDownISR, FALLING); //GPIO pin, ISR, event
@@ -188,6 +225,8 @@ void setup() {
     attachInterrupt(digitalPinToInterrupt(SOLO2_BUTTON), handleSolo2ISR, FALLING);
     attachInterrupt(digitalPinToInterrupt(DUO1_BUTTON), handleDuo1ISR, FALLING);
     attachInterrupt(digitalPinToInterrupt(DUO2_BUTTON), handleDuo2ISR, FALLING);
+    attachInterrupt(digitalPinToInterrupt(FAKE_PARTNER_BUTTON), handleFakePartnerISR, FALLING);
+    printFakeNext();
 }
 
 void loop() {
@@ -197,6 +236,18 @@ void loop() {
     if (pendingCommand != 0) {
         char command = pendingCommand;
         pendingCommand = 0;
+
+        if (command == FAKE_PARTNER_COMMAND) {
+            sendFakePartnerMessage();
+            return;
+        }
+
+        // starting a duo run: the fake partner plays the other bot, from its first message
+        if (command == DUO1_COMMAND || command == DUO2_COMMAND) {
+            fakeIsBot2 = (command == DUO1_COMMAND);
+            fakeNext = 0;
+            printFakeNext();
+        }
 
         // the partner test button sends Indigo's exact command; every other button sends TEAM_TAG + digit
         String myMessage = (command == PARTNER_TEST_COMMAND) ? String(PARTNER_FORWARD)
