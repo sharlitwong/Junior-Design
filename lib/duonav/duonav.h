@@ -198,6 +198,7 @@ private:
     bool passedYellow_ = false;      // true once we have driven onto the yellow stripe
     bool passedBlack_ = false;       // true once we have seen the black gap after yellow
     unsigned long blackSince_ = 0;   // when both sensors started reading black (0 = not black)
+    unsigned long yellowSince_ = 0;  // when a sensor started reading yellow (0 = not yellow)
     bool sawLaneBriefly_ = false;    // after the black gap, the lane color showed up but not for seeMs_
     uint32_t stuckColor_ = 0;        // STUCK: the find color code at the moment we hit the wall
     unsigned long creepEnd_ = 0;     // creepThenPivot: when the creep ended and the turn began (0 = still creeping)
@@ -216,9 +217,10 @@ private:
     const int   approachSpeed_ = 700;   // counts/s, after the black gap while looking for blue/red (tune)
     const unsigned long creepMs_ = 580;   // forward time before turning onto a stripe
     const unsigned long seeMs_   = 60;    // a color must be seen this long to count
+    const unsigned long yellowMs_ = 150;  // finding the lane: yellow must last this long (edge flickers ~0.1 s)
     const float wallDelta_       = 0.650f; // distance.delta() above this = wall (or Bot #2)
-    const unsigned long turn90LeftMs_   = 1100;
-    const unsigned long turn90RightMs_  = 1100;
+    const unsigned long turn90LeftMs_   = 1200;
+    const unsigned long turn90RightMs_  = 1200;
     const unsigned long turn180LeftMs_  = 2480;   // Bot #2 turn-around
     const unsigned long turn180RightMs_ = 2480;   // Bot #1 turn-around
     const unsigned long signalMs_       = 1500;   // how long each signal shows
@@ -229,8 +231,14 @@ private:
     // coming back after the turn-around: only accept our lane color after yellow, then black, then the lane.
     // On or at the edges of the yellow tape a sensor can briefly misread yellow as blue; those fake
     // readings come before the black gap, so they are ignored. The real lane always comes after it.
+    // "Yellow" only counts when seen continuously for yellowMs_: half-on a stripe's edge a sensor
+    // can report yellow for ~0.1 s (red's near edge did in a 12/7 solo run, restarting the count so
+    // the real red was ignored), while crossing the real yellow lane takes ~0.4 s.
     bool seesAfterYellowThenBlack(ColorSensor::Surface c) {
-        if (sees(ColorSensor::YELLOW)) {   // on yellow (or back on it): start counting from here
+        bool onYellow = surface1_ == ColorSensor::YELLOW && surface2_ == ColorSensor::YELLOW;   // both sensors (see SoloNav)
+        if (!onYellow)              yellowSince_ = 0;
+        else if (yellowSince_ == 0) yellowSince_ = millis();
+        if (onYellow && millis() - yellowSince_ >= yellowMs_) {   // on the yellow lane (or back on it): start counting from here
             if (!passedYellow_) Serial.println("[DUO] passed yellow");
             passedYellow_ = true;
             passedBlack_ = false;
@@ -294,6 +302,7 @@ private:
         passedYellow_ = false;
         passedBlack_ = false;
         blackSince_ = 0;
+        yellowSince_ = 0;
         sawLaneBriefly_ = false;
         creepEnd_ = 0;
         if (s == B1_FOLLOW_BLUE)                             activeLane_ = ColorSensor::BLUE;
@@ -320,6 +329,10 @@ private:
         drive_.setWheelSpeeds(s, s);
     }
 
+    bool onLane(ColorSensor::Surface s) const {
+        return s == activeLane_ || (activeLane_ == ColorSensor::BLUE && s == ColorSensor::YELLOW);
+    }
+
     void followLane() {
         // LED = the lane color while following (red / blue / yellow), so a test run shows this step
         rgb_.setPixelColor(0, activeLane_ == ColorSensor::RED  ? rgb_.Color(150, 0, 0)
@@ -327,11 +340,11 @@ private:
                             :                                    rgb_.Color(150, 120, 0));
         // Only pass the target color to LaneFollower.
         // All other colors are treated as BLACK.
-        ColorSensor::Surface left =
-            (surface1_ == activeLane_) ? activeLane_ : ColorSensor::BLACK;
-
-        ColorSensor::Surface right =
-            (surface2_ == activeLane_) ? activeLane_ : ColorSensor::BLACK;
+        // Exception: on the blue lane, YELLOW also counts. The left sensor (S1) often reads blue
+        // as yellow (12/7 run: 3 s straight of "yellow" while sitting on blue, so the bot drove
+        // blind). Plain FOLLOW_LANE mode counts any non-black, which is why it follows blue fine.
+        ColorSensor::Surface left  = onLane(surface1_) ? activeLane_ : ColorSensor::BLACK;
+        ColorSensor::Surface right = onLane(surface2_) ? activeLane_ : ColorSensor::BLACK;
 
         lane_.update(left, right);
     }

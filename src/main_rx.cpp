@@ -16,6 +16,7 @@ FOR RECEIVING WEBSOCKET STATES
 #include <Preferences.h>   // saves the learned motor speeds in flash across reboots
 #include <solonav.h>
 #include <duonav.h>
+#include <runlog.h>   // solo runs are recorded in RAM; type d in the serial monitor to print the log
 
 /************************PIN DEFINITIONS***************************************/
 #define TEAM_TAG "BLUESCLUES:"
@@ -108,8 +109,15 @@ Preferences prefs;
 float savedLeftMax = 0, savedRightMax = 0;
 
 //writes learned speeds to flash, only if they moved more than 2% (saves flash wear)
+// Only when running on a good battery: on USB power (or a flat battery) the motors are weak,
+// the bot learns speeds that are far too low, and saving them ruins the next real run.
 void saveLearnedSpeeds() {
     float l = drive.leftMaxSpeed(), r = drive.rightMaxSpeed();
+    if (!battery.present() || battery.voltage() < BATTERY_EMPTY_V) {
+        Serial.printf("Not saving learned speeds L=%.0f R=%.0f: battery %.2f V is off or low\n",
+                      l, r, battery.voltage());
+        return;
+    }
     if (fabsf(l - savedLeftMax) < 0.02f * savedLeftMax &&
         fabsf(r - savedRightMax) < 0.02f * savedRightMax) return;
     prefs.putFloat("left", l);
@@ -252,9 +260,12 @@ void onWebSocketMessage(const String& message) {
                 currentState = SOLO_NAV;
               }
               else if(digit == 'A' || digit == 'B') {
-                // controller SOLO1 / SOLO2 buttons: solo track as Bot #1 (blue lane) / Bot #2 (red lane)
-                Serial.printf("Start solo navigation as Bot #%c\n", digit == 'A' ? '1' : '2');
-                solo.setBot(digit == 'A' ? SoloNav::BOT1 : SoloNav::BOT2);
+                // controller SOLO1 / SOLO2 buttons: solo track as the SOLO SPEC's Bot #1 (red lane) / Bot #2 (blue lane).
+                // The solo spec names the bots the opposite way from the duo spec and from SoloNav's
+                // BOT1/BOT2 (which follow the duo picture), so A runs SoloNav::BOT2 and B runs SoloNav::BOT1.
+                Serial.printf("Start solo navigation as solo-spec Bot #%c (%s lane)\n",
+                              digit == 'A' ? '1' : '2', digit == 'A' ? "red" : "blue");
+                solo.setBot(digit == 'A' ? SoloNav::BOT2 : SoloNav::BOT1);
                 solo.start();   // restarts even if a solo run is already going
                 currentState = SOLO_NAV;
               }
@@ -280,6 +291,9 @@ void onWebSocketMessage(const String& message) {
 /*************************************SETUP************************************/
 void setup() {
     Serial.begin(115200);
+    // with the USB cable unplugged, don't wait for a computer to take the prints
+    // (otherwise every print can stall loop() and the bot drives badly off the cable)
+    Serial.setTxTimeoutMs(0);
     battery.begin();
     // bench supply, breadboard resistors (redo with the PCB resistors):
     // uncalibrated 8.82 V read vs 9.058 V meter, 7.18 V read vs 7.39 V meter
@@ -319,7 +333,12 @@ void setup() {
 
     color1.setDuty(105,255,10);
     color2.setDuty(10,255,25);
-    color1.setThresholds(0.5f, 0.06f, 0.5f);
+    // S1 retuned 12/7 from bright-room + lights-off tests: was (0.5, 0.06, 0.5).
+    // blue 0.35: S1 reads only 0.43 on blue in the dark (0.14 or less on red/yellow/black)
+    // black 0.12: S1 black peaks at 0.058 in bright light (real colors are 0.19 and up)
+    // yellow ratio 0.7: S1 on red gives fy/fr 0.21-0.52 (0.5 made red read as yellow and the
+    // lane follower steer off red); on yellow it gives ~0.9-1.0
+    color1.setThresholds(0.35f, 0.12f, 0.7f);
     color2.setThresholds(0.5f, 0.20f, 0.5f);
 }
     
@@ -327,7 +346,9 @@ void setup() {
 void loop() {
     drive.update(); // every loop()
     distance.update();
-    if (COLOR_TEST || currentState == FOLLOW_LANE || currentState == SOLO_NAV || currentState == DUO_NAV) {
+    // c in the serial monitor turns this on/off: prints both sensors 5x per second (bot doesn't move)
+    static bool colorWatch = false;
+    if (colorWatch || COLOR_TEST || currentState == FOLLOW_LANE || currentState == SOLO_NAV || currentState == DUO_NAV) {
         color1.update();
         color2.update();
         surface1 = color1.readSurface();
@@ -336,6 +357,8 @@ void loop() {
         static ColorSensor::Surface p1 = ColorSensor::BLACK, p2 = ColorSensor::BLACK;
         if (!COLOR_TEST && (surface1 != p1 || surface2 != p2)) {   // print only on change
             Serial.printf("S1=%s S2=%s\n", surfaceName(surface1), surfaceName(surface2));
+            if (currentState == SOLO_NAV)
+                runLog().add("S1=%s S2=%s", surfaceName(surface1), surfaceName(surface2));
             p1 = surface1;
             p2 = surface2;
         }
@@ -423,9 +446,58 @@ void loop() {
                       drive.leftMaxSpeed(), drive.rightMaxSpeed());
     }
 
+    // run log: wheels 20x per second while turning onto a lane and following it (solo steps 4-5, 8-9)
+    static unsigned long lastLog = 0;
+    if (currentState == SOLO_NAV && millis() - lastLog >= 50) {
+        SoloNav::Step s = solo.step();
+        if (s == SoloNav::step4 || s == SoloNav::step5 || s == SoloNav::step8 || s == SoloNav::step9) {
+            lastLog = millis();
+            runLog().add("  tgt L=%d R=%d  spd L=%.0f R=%.0f  duty L=%.0f R=%.0f  S1=%s S2=%s dist=%.3f",
+                         drive.leftTarget(), drive.rightTarget(),
+                         drive.leftSpeed(), drive.rightSpeed(),
+                         drive.leftDuty(), drive.rightDuty(),
+                         surfaceName(surface1), surfaceName(surface2), distance.delta());
+        }
+    }
+
+    // serial commands, typed in the serial monitor:
+    //   d = print the run log
+    //   r = reset the learned motor speeds to the default (and erase the saved ones)
+    //   c = color watch on/off: both sensors' raw readings and decisions, 5x per second
+    while (Serial.available()) {
+        char c = Serial.read();
+        if (c == 'd' || c == 'D') runLog().dump();
+        if (c == 'c' || c == 'C') {
+            colorWatch = !colorWatch;
+            Serial.printf("Color watch %s\n", colorWatch ? "ON" : "OFF");
+        }
+        if (c == 'r' || c == 'R') {
+            prefs.remove("left");
+            prefs.remove("right");
+            drive.setMaxSpeeds(2000, 2000);   // Drive's built-in starting guess
+            savedLeftMax = savedRightMax = 2000;
+            Serial.println("Learned speeds reset to L=2000 R=2000 (saved ones erased)");
+        }
+    }
+
+    static unsigned long lastColorWatch = 0;
+    if (colorWatch && millis() - lastColorWatch >= 200) {
+        lastColorWatch = millis();
+        color1.printDecision("CW S1");
+        Serial.printf(" -> %s || ", surfaceName(surface1));
+        color2.printDecision("S2");
+        Serial.printf(" -> %s\n", surfaceName(surface2));
+    }
+
     static State lastPrinted = NUM_STATES;   // impossible value, so the first pass prints
     if (currentState != lastPrinted) {
-        if (currentState == SOLO_NAV) solo.start();
+        if (lastPrinted == SOLO_NAV)   // the solo run ended or was interrupted
+            runLog().add("[SOLO] left solo nav -> state %d", currentState + 1);
+        if (currentState == SOLO_NAV) {
+            solo.start();   // also clears the run log
+            runLog().add("[SOLO] battery=%.2fV maxDuty=%.0f learned L=%.0f R=%.0f",
+                         battery.voltage(), drive.maxDuty(), drive.leftMaxSpeed(), drive.rightMaxSpeed());
+        }
         if (currentState == DUO_NAV) duo.start();
         lastPrinted = currentState;
         stateStart = millis();

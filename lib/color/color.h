@@ -99,7 +99,9 @@ public:
         float fb = db / amb;
 
         // blue: only a blue surface pulls the blue reading down by most of ambient
-        if (fb > th_.blueMin) return BLUE;
+        // ...and the yellow drop must be small next to it: in bright light yellow can pull the
+        // blue reading down too (S2: fb up to 0.74 on yellow, but then fy > fb; on real blue fy < 0.25 fb)
+        if (fb > th_.blueMin && fy < 0.5f * fb) return BLUE;
 
         // black: red and yellow LEDs barely change the reading (blue channel leaks, so ignored)
         if (max(fr, fy) < th_.blackMax) return BLACK;
@@ -165,6 +167,14 @@ public:
         Serial.print("  red: ");    Serial.print(red, 3);
         Serial.print("  yellow: "); Serial.print(yellow, 3);
         Serial.print("  blue: ");   Serial.println(blue, 3);
+    }
+
+    // Tuning: one line with the raw voltages and the fractions readSurface() decides with
+    void printDecision(const char* name) {
+        float amb = max(ambient, 0.05f);
+        Serial.printf("%s amb=%.3f red=%.3f yel=%.3f blu=%.3f | fr=%.3f fy=%.3f fb=%.3f",
+                      name, ambient, red, yellow, blue,
+                      deltaRed() / amb, deltaYellow() / amb, deltaBlue() / amb);
     }
 
 private:
