@@ -85,12 +85,12 @@ private:
     const int   pivotSpeed_   = 800;    // counts/s, same as PIVOTCW / PIVOTCCW
     const unsigned long creepMs_ = 580;   // TODO calibrate: forward time before turning onto a stripe
     const unsigned long seeMs_   = 60;    // TODO tune: a color must be seen this long to count
-    const float wallDelta_       = 0.500f; // distance.delta() above this = wall
+    const float wallDelta_       = 0.650f; // distance.delta() above this = wall
 
     // turn times, named by the direction of the turn (BOT1 pivots left, BOT2 pivots right,
     // except the turn-around which goes the other way)
-    const unsigned long turn90LeftMs_   = 1200;   // BOT1 steps 4, 6, 8, 10   TODO tune
-    const unsigned long turn90RightMs_  = 1200;   // BOT2 steps 4, 6, 8, 10
+    const unsigned long turn90LeftMs_   = 1100;   // BOT1 steps 4, 6, 8, 10   TODO tune
+    const unsigned long turn90RightMs_  = 1100;   // BOT2 steps 4, 6, 8, 10
     const unsigned long turn180LeftMs_  = 2480;   // BOT2 step 2 (turns left)
     const unsigned long turn180RightMs_ = 2480;   // BOT1 step 2 (turns right) TODO tune
 

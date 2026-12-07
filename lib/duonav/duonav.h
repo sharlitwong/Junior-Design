@@ -130,14 +130,14 @@ public:
             case B1_SIGNAL_START:     if (signal(WHITE))                              nextStep(B1_TO_BOT2);        break;
             case B1_TO_BOT2:          forward();      if (wall)                       nextStep(B1_TURN_AROUND);    break;
             case B1_TURN_AROUND:      pivotRight();   if (turned(turn180RightMs_))    nextStep(B1_FIND_BLUE);      break;
-            case B1_FIND_BLUE:        forward();      showFindColor();
+            case B1_FIND_BLUE:        forwardFind();  showFindColor();
                                       if (seesAfterYellowThenBlack(ColorSensor::BLUE)) nextStep(B1_FACE_BLUE);
-                                      else if (wall) stuckAtWall();                                            break;
+                                      else if (wall && !sees(ColorSensor::BLUE)) stuckAtWall();                                            break;
             case B1_FACE_BLUE:        if (creepThenPivot(LEFT))  { send(DUO_BLUE_FOUND); nextStep(B1_FOLLOW_BLUE); } break;
             case B1_FOLLOW_BLUE:      followLane();   if (wall)                       nextStep(B1_TURN_NORTH);     break;
             case B1_TURN_NORTH:       if (pivot90(LEFT))                              nextStep(B1_FIND_YELLOW);    break;
             case B1_FIND_YELLOW:      forward();      if (seesFor(ColorSensor::YELLOW)) nextStep(B1_FACE_YELLOW);
-                                                      else if (wall) stuckAtWall();                    break;
+                                                      else if (wall && !sees(ColorSensor::YELLOW)) stuckAtWall();                    break;
             case B1_FACE_YELLOW:      if (creepThenPivot(LEFT))                       nextStep(B1_WAIT_RED);       break;
             case B1_WAIT_RED:         drive_.stop();  if (gotRedFound_) { send(DUO_ACK); nextStep(B1_SIGNAL_ACK); } break;
             case B1_SIGNAL_ACK:       if (signal(RAINBOW))                            nextStep(B1_FOLLOW_YELLOW);  break;
@@ -153,17 +153,17 @@ public:
             case B2_SIGNAL_START:     if (signal(WHITE))                              nextStep(B2_TO_WALL);        break;
             case B2_TO_WALL:          forward();      if (wall)                       nextStep(B2_TURN_AROUND);    break;
             case B2_TURN_AROUND:      pivotLeft();    if (turned(turn180LeftMs_))     nextStep(B2_FIND_RED);       break;
-            case B2_FIND_RED:         forward();      showFindColor();
+            case B2_FIND_RED:         forwardFind();  showFindColor();
                                       if (seesAfterYellowThenBlack(ColorSensor::RED)) nextStep(B2_FACE_RED);
-                                      else if (wall) stuckAtWall();                                            break;
+                                      else if (wall && !sees(ColorSensor::RED)) stuckAtWall();                                            break;
             case B2_FACE_RED:         if (creepThenPivot(RIGHT)) { send(DUO_RED_FOUND); nextStep(B2_FOLLOW_RED); } break;
             case B2_FOLLOW_RED:       followLane();   if (wall)                       nextStep(B2_WAIT_ACK);       break;
             case B2_WAIT_ACK:         drive_.stop();  if (gotAck_)                    nextStep(B2_SIGNAL_ACK);     break;
             case B2_SIGNAL_ACK:       if (signal(RAINBOW))                            nextStep(B2_TURN_SOUTH);     break;
             case B2_TURN_SOUTH:       if (pivot90(RIGHT))                             nextStep(B2_FIND_YELLOW);    break;
             case B2_FIND_YELLOW:      forward();      if (seesFor(ColorSensor::YELLOW)) nextStep(B2_FACE_YELLOW);
-                                                      else if (wall) stuckAtWall();                    break;
-            case B2_FACE_YELLOW:      if (creepThenPivot(RIGHT))                      nextStep(B2_WAIT_RETURNED);  break;
+                                                      else if (wall && !sees(ColorSensor::YELLOW)) stuckAtWall();                    break;
+            case B2_FACE_YELLOW:      if (creepThenPivotOnto(RIGHT, ColorSensor::YELLOW)) nextStep(B2_WAIT_RETURNED); break;
             case B2_WAIT_RETURNED:    drive_.stop();  if (gotBot1Home_)               nextStep(B2_SIGNAL_RETURNED); break;
             case B2_SIGNAL_RETURNED:  if (signal(RAINBOW))                            nextStep(B2_FOLLOW_YELLOW);  break;
             case B2_FOLLOW_YELLOW:    followLane();   if (wall)                       nextStep(B2_TURN_HOME);      break;
@@ -213,11 +213,12 @@ private:
     // ---- settings: same values as SoloNav (keep them in sync when recalibrating) ----
     const int   forwardSpeed_ = 1500;   // counts/s, same as FORWARD
     const int   pivotSpeed_   = 800;    // counts/s, same as PIVOTCW / PIVOTCCW
+    const int   approachSpeed_ = 700;   // counts/s, after the black gap while looking for blue/red (tune)
     const unsigned long creepMs_ = 580;   // forward time before turning onto a stripe
     const unsigned long seeMs_   = 60;    // a color must be seen this long to count
-    const float wallDelta_       = 0.500f; // distance.delta() above this = wall (or Bot #2)
-    const unsigned long turn90LeftMs_   = 1200;
-    const unsigned long turn90RightMs_  = 1200;
+    const float wallDelta_       = 0.650f; // distance.delta() above this = wall (or Bot #2)
+    const unsigned long turn90LeftMs_   = 1100;
+    const unsigned long turn90RightMs_  = 1100;
     const unsigned long turn180LeftMs_  = 2480;   // Bot #2 turn-around
     const unsigned long turn180RightMs_ = 2480;   // Bot #1 turn-around
     const unsigned long signalMs_       = 1500;   // how long each signal shows
@@ -311,6 +312,14 @@ private:
 
     void forward() { drive_.setWheelSpeeds(forwardSpeed_, forwardSpeed_); }
 
+    // B1_FIND_BLUE / B2_FIND_RED: full speed until the black gap after yellow, then slow, because
+    // the lane is next. The sensors give a new reading only every ~60 ms, so at full speed the bot
+    // can cross the whole stripe before the color has been seen for seeMs_.
+    void forwardFind() {
+        int s = passedBlack_ ? approachSpeed_ : forwardSpeed_;
+        drive_.setWheelSpeeds(s, s);
+    }
+
     void followLane() {
         // LED = the lane color while following (red / blue / yellow), so a test run shows this step
         rgb_.setPixelColor(0, activeLane_ == ColorSensor::RED  ? rgb_.Color(150, 0, 0)
@@ -337,7 +346,6 @@ private:
         pivot(d);
         return turned(turn90(d));
     }
-
     // drive forward creepMs_ so the wheels are over the stripe, then pivot 90; true when done
     // The creep stops early if the wall is close (on the left side red is near the top wall,
     // so a full creep can run into it). LED is orange during the creep.
@@ -354,6 +362,26 @@ private:
         }
         pivot(d);
         return millis() - creepEnd_ >= turn90(d);
+    }
+
+    // Same creep, but the turn stops when BOTH sensors are on lane color c (lined up with the lane)
+    // instead of after a fixed time. Limits: yellow doesn't count before half the normal 90 turn
+    // (a sensor may still be on the stripe edge), and the turn stops at 1.5x the normal 90 time
+    // even without the lane. LED is light blue while turning, like the timed turn.
+    bool creepThenPivotOnto(Dir d, ColorSensor::Surface c) {
+        if (creepEnd_ == 0) return creepThenPivot(d);   // the creep part (ends by setting creepEnd_)
+        pivot(d);
+        unsigned long t = millis() - creepEnd_;
+        if (t < turn90(d) / 2) return false;
+        if (surface1_ == c && surface2_ == c) {
+            Serial.printf("[DUO] step %d: both sensors on the lane after %lu ms of turning\n", (int)currentStep_, t);
+            return true;
+        }
+        if (t >= turn90(d) * 3 / 2) {
+            Serial.printf("[DUO] step %d: lane not found while turning, stopped at %lu ms\n", (int)currentStep_, t);
+            return true;
+        }
+        return false;
     }
 
     // stand still and show the signal color solid, or cycle the rainbow; true when finished
