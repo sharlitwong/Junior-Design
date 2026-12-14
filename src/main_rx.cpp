@@ -345,6 +345,8 @@ void setup() {
 /************************************LOOP FUNCTION*****************************/
 void loop() {
     drive.update(); // every loop()
+    // duo Bot #2: IR LED stays off until Bot #1's first message (see DuoNav::irQuiet)
+    distance.setEnabled(!(currentState == DUO_NAV && duo.irQuiet()));
     distance.update();
     // c in the serial monitor turns this on/off: prints both sensors 5x per second (bot doesn't move)
     static bool colorWatch = false;
@@ -400,7 +402,7 @@ void loop() {
         currentState = static_cast<State>((currentState + 1) % NUM_STATES);
     }
 
-    if(DISTANCE_STOP && currentState != SOLO_NAV && currentState != DUO_NAV && distance.delta() > 0.500) {
+    if(DISTANCE_STOP && currentState != SOLO_NAV && currentState != DUO_NAV && distance.delta() > 0.600) {
         currentState = STOP;
     }
 

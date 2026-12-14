@@ -17,8 +17,20 @@ public:
         analogSetPinAttenuation(adcPin_, ADC_0db);
     }
 
+    // off: the IR LED stays dark and delta() reads 0, so we don't blink into another bot's
+    // distance sensor. Turning it back on starts a fresh measurement (first reading ~100 ms later).
+    void setEnabled(bool on) {
+        if (on == enabled_) return;
+        enabled_ = on;
+        digitalWrite(ledPin_, LOW);
+        step_ = 0;
+        delta_ = 0;
+    }
+    bool enabled() const { return enabled_; }
+
     // advances the measurement; returns true when a new reading is ready (~every 100 ms)
     bool update() {
+        if (!enabled_) return false;
         switch (step_) {
         case 0:                                   // start: LED off, let the reading settle
             digitalWrite(ledPin_, LOW);
@@ -61,7 +73,8 @@ private:
 
     uint8_t adcPin_;
     uint8_t ledPin_;
-    int step_ = 0;                // 0 = start, 1 = LED off and settling, 2 = LED on and settling
+    bool enabled_ = true;
+    int step_ = 0;               // 0 = start, 1 = LED off and settling, 2 = LED on and settling
     unsigned long stepStart_ = 0;
     float off_ = 0;
     float delta_ = 0;

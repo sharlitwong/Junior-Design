@@ -26,7 +26,7 @@ public:
         step5,   // follow the lane until wall
         step6,   // turn toward the yellow line
         step7,   // drive forward until we find yellow
-        step8,   // creep forward, then turn to face along yellow
+        step8,   // creep forward, then turn until both sensors are on yellow
         step9,   // follow yellow until wall
         step10,  // turn toward start point
         step11,  // drive back to the wall near the start point
@@ -64,7 +64,7 @@ public:
             case step6:  pivot();         if (turned(turn90()))            nextStep(step7);  break;
             case step7:  forward();       if (seesFor(ColorSensor::YELLOW)) nextStep(step8);
                                           else if (wall)                   lost("yellow");   break;
-            case step8:  if (creepThenPivot(turn90()))                     nextStep(step9);  break;
+            case step8:  if (creepThenPivotOnto(turn90(), ColorSensor::YELLOW)) nextStep(step9); break;
             case step9:  followLane();    if (wall)                        nextStep(step10); break;
             case step10: pivot();         if (turned(turn90()))            nextStep(step11); break;
             case step11: forward();       if (wall)                        nextStep(step12); break;
@@ -99,7 +99,7 @@ private:
     const unsigned long creepMs_ = 580;   // TODO calibrate: forward time before turning onto a stripe
     const unsigned long seeMs_   = 60;    // TODO tune: a color must be seen this long to count
     const unsigned long yellowMs_ = 150;  // step 3: both sensors yellow this long = the real yellow lane
-    const float wallDelta_       = 0.650f; // distance.delta() above this = wall
+    const float wallDelta_       = 0.900f; // distance.delta() above this = wall
 
     // turn times, named by the direction of the turn (BOT1 pivots left, BOT2 pivots right,
     // except the turn-around which goes the other way)
@@ -227,5 +227,27 @@ private:
         if (!turned(creepMs_)) forward();
         else                   pivot();
         return turned(creepMs_ + turnMs);
+    }
+
+    // Same creep, but the turn stops when BOTH sensors are on lane color c (lined up with the lane)
+    // instead of after a fixed time (same as DuoNav's creepThenPivotOnto). Limits: c doesn't count
+    // before half the normal turn (a sensor may still be on the stripe edge), and the turn stops at
+    // 1.5x the normal turn time even without the lane.
+    bool creepThenPivotOnto(unsigned long turnMs, ColorSensor::Surface c) {
+        if (!turned(creepMs_)) { forward(); return false; }
+        pivot();
+        unsigned long t = millis() - stepStart_ - creepMs_;   // time spent turning
+        if (t < turnMs / 2) return false;
+        if (surface1_ == c && surface2_ == c) {
+            runLog().add("[SOLO] step %d: both sensors on the lane after %lu ms of turning",
+                         (int)currentStep_ + 1, t);
+            return true;
+        }
+        if (t >= turnMs * 3 / 2) {
+            runLog().add("[SOLO] step %d: lane not found while turning, stopped at %lu ms",
+                         (int)currentStep_ + 1, t);
+            return true;
+        }
+        return false;
     }
 };

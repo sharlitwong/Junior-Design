@@ -59,7 +59,7 @@ public:
         B1_FOLLOW_BLUE,      //     follow blue to the right wall
         B1_TURN_NORTH,       // (B) turn left (up), toward yellow
         B1_FIND_YELLOW,      //     forward until yellow
-        B1_FACE_YELLOW,      //     creep, turn left onto yellow (pointing left), then wait there
+        B1_FACE_YELLOW,      //     creep, turn left until both sensors are on yellow (pointing left), then wait there
         B1_WAIT_RED,         //     wait for "red lane found" -> post "ack"
         B1_SIGNAL_ACK,       //     rainbow
         B1_FOLLOW_YELLOW,    // (C) follow yellow to the left wall
@@ -102,6 +102,13 @@ public:
     void setBot(Bot botNumber) { botNumber_ = botNumber; }
     Step step() const { return currentStep_; }
 
+    // Bot #2 keeps its IR LED dark until the first message from Bot #1 ("blue lane found"):
+    // our blinking gave Bot #1's distance sensor false walls while it drives toward us.
+    bool irQuiet() const {
+        return botNumber_ == BOT2 && currentStep_ != DONE &&
+               !(gotBlueFound_ || gotAck_ || gotBot1Home_);
+    }
+
     void start() {
         gotBlueFound_ = gotRedFound_ = gotAck_ = gotBot1Home_ = gotBot2Home_ = false;
         nextStep(botNumber_ == BOT1 ? B1_SIGNAL_START : B2_WAIT_BLUE);
@@ -138,7 +145,7 @@ public:
             case B1_TURN_NORTH:       if (pivot90(LEFT))                              nextStep(B1_FIND_YELLOW);    break;
             case B1_FIND_YELLOW:      forward();      if (seesFor(ColorSensor::YELLOW)) nextStep(B1_FACE_YELLOW);
                                                       else if (wall && !sees(ColorSensor::YELLOW)) stuckAtWall();                    break;
-            case B1_FACE_YELLOW:      if (creepThenPivot(LEFT))                       nextStep(B1_WAIT_RED);       break;
+            case B1_FACE_YELLOW:      if (creepThenPivotOnto(LEFT, ColorSensor::YELLOW)) nextStep(B1_WAIT_RED);    break;
             case B1_WAIT_RED:         drive_.stop();  if (gotRedFound_) { send(DUO_ACK); nextStep(B1_SIGNAL_ACK); } break;
             case B1_SIGNAL_ACK:       if (signal(RAINBOW))                            nextStep(B1_FOLLOW_YELLOW);  break;
             case B1_FOLLOW_YELLOW:    followLane();   if (wall)                       nextStep(B1_TURN_HOME);      break;
@@ -218,7 +225,7 @@ private:
     const unsigned long creepMs_ = 580;   // forward time before turning onto a stripe
     const unsigned long seeMs_   = 60;    // a color must be seen this long to count
     const unsigned long yellowMs_ = 150;  // finding the lane: yellow must last this long (edge flickers ~0.1 s)
-    const float wallDelta_       = 0.650f; // distance.delta() above this = wall (or Bot #2)
+    const float wallDelta_       = 0.900f; // distance.delta() above this = wall (or Bot #2)
     const unsigned long turn90LeftMs_   = 1200;
     const unsigned long turn90RightMs_  = 1200;
     const unsigned long turn180LeftMs_  = 2480;   // Bot #2 turn-around
