@@ -619,7 +619,7 @@ void loop() {
         break;
 
     case DUO_NAV:
-        // duo sets the LED itself (normal color, or the start / received / home blinks)
+        // duo sets the LED itself (teal, or the start / sent / received / home signals; see duonav.h)
         if (duo.update()) currentState = STOP;
         break;
 

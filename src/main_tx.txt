@@ -17,8 +17,8 @@
 // #define MOTOR_1_DIR2   5
 // #define MOTOR_2_DIR1   6
 // #define MOTOR_2_DIR2   7
-// #define LED            38
-// #define NUM_LEDS       1
+#define LED            38   // onboard LED: green flashes = sent, rainbow = our bot's message arrived
+#define NUM_LEDS       1
 
 #define UP_BUTTON     42
 #define DOWN_BUTTON   41
@@ -161,12 +161,15 @@ void printFakeNext() {
                   fakeIsBot2 ? '2' : '1', fakeNext + 1, fakeCount(), fakeMessage(fakeNext));
 }
 
+void noteSent(const String& msg);   // LED section below: green flashes when this message's echo comes back
+
 // sends the fake partner's next message; only moves on if it was really sent
 void sendFakePartnerMessage() {
     const char* msg = fakeMessage(fakeNext);
     Serial.printf("[FAKE BOT%c] sending \"%s\" ... ", fakeIsBot2 ? '2' : '1', msg);
     if (webSocket.sendText(msg)) {
         Serial.println("sent");
+        noteSent(msg);
         fakeNext = (fakeNext + 1) % fakeCount();
     } else {
         Serial.println("NOT sent (not authenticated), press again to retry");
@@ -176,15 +179,85 @@ void sendFakePartnerMessage() {
 
 State currentState = FORWARD;
 
+// Onboard LED, same signals as the bot (each 1.5 s, off otherwise):
+//   two green flashes = "my message went out": the server echoed back what a button press sent
+//                       (no flashes = the press didn't go through, press again)
+//   rainbow           = one of our bot's duo messages arrived (what the partner bot would see)
+// If a signal comes while one is showing, it waits its turn (only one can wait).
+Adafruit_NeoPixel rgb(NUM_LEDS, LED, NEO_GRB + NEO_KHZ800);
+enum LedSignal { NO_SIGNAL, SENT, RECEIVED };
+const unsigned long SIGNAL_MS = 1500;        // same as the bot's signals
+const unsigned long RAINBOW_CYCLE_MS = 300;  // one full trip around the colors, same as the bot
+const unsigned long FLASH_PERIOD_MS = 750;   // two flashes in SIGNAL_MS, same as the bot
+const unsigned long FLASH_ON_MS = 400;
+LedSignal ledSignal = NO_SIGNAL, queuedSignal = NO_SIGNAL;
+unsigned long signalStart = 0;
+String lastSent;            // the last message a button press sent, until its echo comes back
+
+void showSignal(LedSignal s) {
+    if (ledSignal == NO_SIGNAL) { ledSignal = s; signalStart = millis(); }
+    else                        queuedSignal = s;
+}
+
+void noteSent(const String& msg) { lastSent = msg; }
+
+// true if msg is one our bot sends: the other list from the one the fake partner is sending
+bool isOurBotMessage(const String& msg) {
+    const char** list = fakeIsBot2 ? FAKE_BOT1_MESSAGES : FAKE_BOT2_MESSAGES;
+    int n = fakeIsBot2 ? 3 : 2;
+    for (int i = 0; i < n; i++) if (msg == list[i]) return true;
+    return false;
+}
+
+void updateLed() {
+    if (ledSignal != NO_SIGNAL && millis() - signalStart >= SIGNAL_MS) {
+        ledSignal = queuedSignal;
+        queuedSignal = NO_SIGNAL;
+        signalStart = millis();
+    }
+    unsigned long t = millis() - signalStart;
+    if (ledSignal == RECEIVED) {
+        // hue runs 0..65535 once every RAINBOW_CYCLE_MS (uint16_t wraps it around)
+        uint16_t hue = (uint16_t)(t * 65536UL / RAINBOW_CYCLE_MS);
+        rgb.setPixelColor(0, rgb.gamma32(rgb.ColorHSV(hue, 255, 150)));
+    } else if (ledSignal == SENT && t % FLASH_PERIOD_MS < FLASH_ON_MS) {
+        rgb.setPixelColor(0, rgb.Color(0, 150, 0));
+    } else {
+        rgb.setPixelColor(0, 0);
+    }
+    rgb.show();
+}
+
 // prints everything the server sends the TX. If the server relays our own commands
 // back, seeing them here confirms the server got them
 void onWebSocketMessage(const String& message) {
     Serial.print("[WS] received: ");
     Serial.println(message);
+
+    // the text is in the "echo" field, same as the bot reads it
+    String echo = "\"echo\":\"";
+    int start = message.indexOf(echo);
+    if (start < 0) return;
+    start += echo.length();
+    int end = message.indexOf("\"", start);
+    if (end <= start) return;
+    String value = message.substring(start, end);
+
+    if (lastSent.length() > 0 && value == lastSent) {
+        Serial.printf("[LED] server echoed our \"%s\": green flashes\n", value.c_str());
+        lastSent = "";
+        showSignal(SENT);
+    } else if (isOurBotMessage(value)) {
+        Serial.printf("[LED] our bot's \"%s\" arrived: rainbow\n", value.c_str());
+        showSignal(RECEIVED);
+    }
 }
 
 void setup() {
     Serial.begin(115200);
+    rgb.begin();
+    rgb.setPixelColor(0, 0);
+    rgb.show();
     webSocket.onMessage(onWebSocketMessage);
     webSocket.begin();
 
@@ -232,6 +305,7 @@ void setup() {
 void loop() {
     //delay(1000);
     webSocket.loop();
+    updateLed();
 
     if (pendingCommand != 0) {
         char command = pendingCommand;
@@ -255,6 +329,7 @@ void loop() {
         Serial.printf("[WS] button -> sending \"%s\" ... ", myMessage.c_str());
         if (webSocket.sendText(myMessage)) {
             Serial.println("sent");
+            noteSent(myMessage);
         } else {
             Serial.println(webSocket.isAuthenticated() ? "FAILED (send error)" : "NOT sent (not authenticated)");
         }

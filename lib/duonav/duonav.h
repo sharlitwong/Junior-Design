@@ -31,16 +31,26 @@ Once Bot 1 has started moving along the blue lane, it posts a “blue lane found
 #define DUO_BOT1_HOME   "bot1-returned"          // Bot #1 -> Bot #2: safe to follow yellow
 #define DUO_BOT2_HOME   "bot2-returned"          // Bot #2 -> Bot #1: both done
 
+// true = also show the debug LED codes, for tuning runs. false for the demo: only the 5 signals below.
+#ifndef DEBUG_LED
+#define DEBUG_LED false
+#endif
+
 // Duo Track Navigation. We can be either bot; the other one is Indigo's.
 // Track: red lane on top, yellow in the middle, blue on the bottom. Both bots start on the left:
 // Bot #1 at the bottom facing up, Bot #2 at the top facing down.
 // Each bot drives the same route as SoloNav (same turns), plus the waits, signals and messages:
 // Bot #1 turns left everywhere except the turn-around; Bot #2 turns right everywhere except the turn-around.
 //
-// Signals (LED, standing still, 1.5 s; solid colors, since blinking means low battery):
-//   white  = "I am starting"
-//   fast rainbow = "I received your message"
-//   purple = "I am home"
+// LED during the duo run (5 meanings; every signal lasts 1.5 s):
+//   teal              = doing my route (driving, turning, waiting)
+//   white             = "I am starting"            (standing still)
+//   two green flashes = "my message went out"      (shown when the server echoes our own message
+//                                                    back, so it proves the send; the bot keeps driving)
+//   fast rainbow      = "I received your message"  (only the other bot's messages, the moment they arrive)
+//   purple            = "I am home"                (standing still)
+// A slow on/off blink of the whole LED still means low battery (main.cpp).
+// DEBUG_LED true adds the tuning codes (find-lane progress, creep, STUCK, lane colors).
 //
 // Usage:  duo.setBot(DuoNav::BOT1); duo.start();   once, when the run begins
 //         if (duo.update()) { ... }                 every loop(); returns true when finished
@@ -61,34 +71,34 @@ public:
         B1_FIND_YELLOW,      //     forward until yellow
         B1_FACE_YELLOW,      //     creep, turn left until both sensors are on yellow (pointing left), then wait there
         B1_WAIT_RED,         //     wait for "red lane found" -> post "ack"
-        B1_SIGNAL_ACK,       //     rainbow
+        B1_SIGNAL_ACK,       //     stand still while the received rainbow finishes
         B1_FOLLOW_YELLOW,    // (C) follow yellow to the left wall
         B1_TURN_HOME,        //     turn left (down)
         B1_DRIVE_HOME,       //     forward to the bottom wall
         B1_SIGNAL_HOME,      //     solid purple -> post "returned"
         B1_WAIT_BOT2_HOME,   // (D) wait for Bot #2's "returned"
-        B1_SIGNAL_BOT2_HOME, //     rainbow, then done
+        B1_SIGNAL_BOT2_HOME, //     stand still while the received rainbow finishes, then done
         // Bot #2
-        B2_WAIT_BLUE,        // (A) wait for "blue lane found"
+        B2_WAIT_BLUE,        // (A) wait for "blue lane found" and its rainbow to finish
         B2_SIGNAL_START,     // (B) solid white, standing still
         B2_TO_WALL,          //     forward (down, over red, yellow, blue) to the bottom wall
         B2_TURN_AROUND,      //     pivot 180 (left)
         B2_FIND_RED,         //     forward (up) until red, after yellow then black
-        B2_FACE_RED,         //     creep, turn right onto red (pointing right) -> post "red lane found"
+        B2_FACE_RED,         //     creep, turn right until both sensors are on red (pointing right) -> post "red lane found"
         B2_FOLLOW_RED,       //     follow red to the right wall
         B2_WAIT_ACK,         //     wait for Bot #1's "ack"
-        B2_SIGNAL_ACK,       //     rainbow
+        B2_SIGNAL_ACK,       //     stand still while the received rainbow finishes
         B2_TURN_SOUTH,       //     turn right (down), toward yellow
         B2_FIND_YELLOW,      //     forward until yellow
         B2_FACE_YELLOW,      //     creep, turn right onto yellow (pointing left)
         B2_WAIT_RETURNED,    // (C) wait for Bot #1's "returned"
-        B2_SIGNAL_RETURNED,  //     rainbow
+        B2_SIGNAL_RETURNED,  //     stand still while the received rainbow finishes
         B2_FOLLOW_YELLOW,    // (D) follow yellow to the left wall
         B2_TURN_HOME,        //     turn right (up)
         B2_DRIVE_HOME,       //     forward to the top wall
         B2_SIGNAL_HOME,      //     solid purple -> post "returned", then done
         STUCK,               // a "find" step hit the wall without finding its color: stopped,
-                             // LED holds the find color code (see findColor()); press C/D to restart
+                             // DEBUG_LED: LED holds the find color code (see findColor()); press C/D to restart
         DONE
     };
 
@@ -111,19 +121,33 @@ public:
 
     void start() {
         gotBlueFound_ = gotRedFound_ = gotAck_ = gotBot1Home_ = gotBot2Home_ = false;
+        signal_ = queuedSignal_ = NO_SIGNAL;
+        awaitingEcho_ = false;
         nextStep(botNumber_ == BOT1 ? B1_SIGNAL_START : B2_WAIT_BLUE);
     }
 
     // call from onWebSocketMessage with the command text; returns true if it was a duo message.
-    // Messages are remembered even if they arrive before we start waiting for them.
+    // The server echoes our own messages back to us: those show the "sent" green flashes.
+    // The other bot's messages show the rainbow and are remembered, even if they arrive
+    // before we start waiting for them.
     bool handleMessage(const String& msg) {
+        bool fromBot1 = msg == DUO_BLUE_FOUND || msg == DUO_ACK || msg == DUO_BOT1_HOME;
+        bool fromBot2 = msg == DUO_RED_FOUND  || msg == DUO_BOT2_HOME;
+        if (!fromBot1 && !fromBot2) return false;
+
+        if (botNumber_ == BOT1 ? fromBot1 : fromBot2) {
+            Serial.printf("[DUO] server echoed our \"%s\": sent OK\n", msg.c_str());
+            awaitingEcho_ = false;
+            showSignal(SENT);
+            return true;
+        }
         if      (msg == DUO_BLUE_FOUND) gotBlueFound_ = true;
         else if (msg == DUO_RED_FOUND)  gotRedFound_  = true;
         else if (msg == DUO_ACK)        gotAck_       = true;
         else if (msg == DUO_BOT1_HOME)  gotBot1Home_  = true;
         else if (msg == DUO_BOT2_HOME)  gotBot2Home_  = true;
-        else return false;
         Serial.printf("[DUO] got \"%s\"\n", msg.c_str());
+        showSignal(RECEIVED);
         return true;
     }
 
@@ -156,14 +180,14 @@ public:
             case B1_SIGNAL_BOT2_HOME: if (signal(RAINBOW))                            nextStep(DONE);              break;
 
             // ---- Bot #2 ----
-            case B2_WAIT_BLUE:        drive_.stop();  if (gotBlueFound_)              nextStep(B2_SIGNAL_START);   break;
+            case B2_WAIT_BLUE:        drive_.stop();  if (gotBlueFound_ && !receivedShowing()) nextStep(B2_SIGNAL_START); break;   // rainbow first, then white
             case B2_SIGNAL_START:     if (signal(WHITE))                              nextStep(B2_TO_WALL);        break;
             case B2_TO_WALL:          forward();      if (wall)                       nextStep(B2_TURN_AROUND);    break;
             case B2_TURN_AROUND:      pivotLeft();    if (turned(turn180LeftMs_))     nextStep(B2_FIND_RED);       break;
             case B2_FIND_RED:         forwardFind();  showFindColor();
                                       if (seesAfterYellowThenBlack(ColorSensor::RED)) nextStep(B2_FACE_RED);
                                       else if (wall && !sees(ColorSensor::RED)) stuckAtWall();                                            break;
-            case B2_FACE_RED:         if (creepThenPivot(RIGHT)) { send(DUO_RED_FOUND); nextStep(B2_FOLLOW_RED); } break;
+            case B2_FACE_RED:         if (creepThenPivotOnto(RIGHT, ColorSensor::RED)) { send(DUO_RED_FOUND); nextStep(B2_FOLLOW_RED); } break;
             case B2_FOLLOW_RED:       followLane();   if (wall)                       nextStep(B2_WAIT_ACK);       break;
             case B2_WAIT_ACK:         drive_.stop();  if (gotAck_)                    nextStep(B2_SIGNAL_ACK);     break;
             case B2_SIGNAL_ACK:       if (signal(RAINBOW))                            nextStep(B2_TURN_SOUTH);     break;
@@ -178,19 +202,23 @@ public:
             case B2_DRIVE_HOME:       forward();      if (wall)                       nextStep(B2_SIGNAL_HOME);    break;
             case B2_SIGNAL_HOME:      if (signal(PURPLE)) { send(DUO_BOT2_HOME); nextStep(DONE); }             break;
 
-            case STUCK:               drive_.stop();  rgb_.setPixelColor(0, stuckColor_);              break;
+            case STUCK:               drive_.stop();  if (DEBUG_LED) rgb_.setPixelColor(0, stuckColor_); break;
 
             case DONE:
             default:
                 drive_.stop();
+                // stay until our last message's echo is back (or echoWaitMs_ passed) and its flashes are over
+                if ((awaitingEcho_ && millis() - sentAt_ < echoWaitMs_) || signal_ != NO_SIGNAL) break;
                 return true;
         }
+        drawSignal();   // the sent / received signal shows on top of the step's color
         return false;
     }
 
 private:
     enum Dir { LEFT, RIGHT };
     enum SignalColor { WHITE, PURPLE, RAINBOW };
+    enum MessageSignal { NO_SIGNAL, SENT, RECEIVED };   // shown on top of whatever the step is doing
 
     Drive& drive_;
     LaneFollower& lane_;
@@ -214,6 +242,13 @@ private:
     bool gotBlueFound_ = false, gotRedFound_ = false, gotAck_ = false;
     bool gotBot1Home_ = false, gotBot2Home_ = false;
 
+    // message signals: the one showing now, and one waiting for it to finish
+    // (Bot #1 gets "red lane found" and sends "ack" right away: the rainbow, then the green flashes)
+    MessageSignal signal_ = NO_SIGNAL, queuedSignal_ = NO_SIGNAL;
+    unsigned long signalStart_ = 0;
+    bool awaitingEcho_ = false;    // we sent a message and its echo hasn't come back yet
+    unsigned long sentAt_ = 0;
+
     Step currentStep_ = DONE;
     unsigned long stepStart_ = 0;
     unsigned long seenSince_ = 0;   // when the color we are looking for was first seen (0 = not seen)
@@ -232,6 +267,9 @@ private:
     const unsigned long turn180RightMs_ = 2480;   // Bot #1 turn-around
     const unsigned long signalMs_       = 1500;   // how long each signal shows
     const unsigned long rainbowCycleMs_ = 300;    // RAINBOW: one full trip around the colors
+    const unsigned long flashPeriodMs_  = 750;    // SENT: two flashes in signalMs_, each on flashOnMs_
+    const unsigned long flashOnMs_      = 400;
+    const unsigned long echoWaitMs_     = 1000;   // DONE: how long to wait for our last message's echo
 
     bool sees(ColorSensor::Surface c) const { return surface1_ == c || surface2_ == c; }
 
@@ -284,7 +322,7 @@ private:
         if (passedYellow_)   return rgb_.Color(150, 120, 0);
         return rgb_.Color(0, 150, 0);
     }
-    void showFindColor() { rgb_.setPixelColor(0, findColor()); }
+    void showFindColor() { if (DEBUG_LED) rgb_.setPixelColor(0, findColor()); }
 
     // a find step reached the wall without finding its color: stop instead of crashing
     void stuckAtWall() {
@@ -322,7 +360,33 @@ private:
     void send(const char* msg) {
         bool sent = ws_.sendText(msg);
         Serial.printf("[DUO] sent \"%s\"%s\n", msg, sent ? "" : "  NOT SENT (not authenticated)");
+        if (sent) { awaitingEcho_ = true; sentAt_ = millis(); }   // green flashes when the echo comes back
     }
+
+    // start a message signal now, or after the one showing (only one can wait)
+    void showSignal(MessageSignal s) {
+        if (signal_ == NO_SIGNAL) { signal_ = s; signalStart_ = millis(); }
+        else                      queuedSignal_ = s;
+    }
+
+    // draws the message signal over the step's LED color: rainbow = received, two green flashes = sent
+    void drawSignal() {
+        if (signal_ != NO_SIGNAL && millis() - signalStart_ >= signalMs_) {
+            signal_ = queuedSignal_;
+            queuedSignal_ = NO_SIGNAL;
+            signalStart_ = millis();
+        }
+        unsigned long t = millis() - signalStart_;
+        if (signal_ == RECEIVED) {
+            // hue runs 0..65535 once every rainbowCycleMs_ (uint16_t wraps it around)
+            uint16_t hue = (uint16_t)(t * 65536UL / rainbowCycleMs_);
+            rgb_.setPixelColor(0, rgb_.gamma32(rgb_.ColorHSV(hue, 255, 150)));
+        } else if (signal_ == SENT) {
+            bool on = t % flashPeriodMs_ < flashOnMs_;
+            rgb_.setPixelColor(0, on ? rgb_.Color(0, 150, 0) : rgb_.Color(0, 0, 0));
+        }
+    }
+    bool receivedShowing() const { return signal_ == RECEIVED || queuedSignal_ == RECEIVED; }
 
     bool turned(unsigned long ms) const { return millis() - stepStart_ >= ms; }
 
@@ -341,10 +405,11 @@ private:
     }
 
     void followLane() {
-        // LED = the lane color while following (red / blue / yellow), so a test run shows this step
-        rgb_.setPixelColor(0, activeLane_ == ColorSensor::RED  ? rgb_.Color(150, 0, 0)
-                            : activeLane_ == ColorSensor::BLUE ? rgb_.Color(0, 0, 150)
-                            :                                    rgb_.Color(150, 120, 0));
+        // DEBUG_LED: LED = the lane color while following (red / blue / yellow), so a test run shows this step
+        if (DEBUG_LED)
+            rgb_.setPixelColor(0, activeLane_ == ColorSensor::RED  ? rgb_.Color(150, 0, 0)
+                                : activeLane_ == ColorSensor::BLUE ? rgb_.Color(0, 0, 150)
+                                :                                    rgb_.Color(150, 120, 0));
         // Only pass the target color to LaneFollower.
         // All other colors are treated as BLACK.
         // Exception: on the blue lane, YELLOW also counts. The left sensor (S1) often reads blue
@@ -368,10 +433,10 @@ private:
     }
     // drive forward creepMs_ so the wheels are over the stripe, then pivot 90; true when done
     // The creep stops early if the wall is close (on the left side red is near the top wall,
-    // so a full creep can run into it). LED is orange during the creep.
+    // so a full creep can run into it). DEBUG_LED: LED is orange during the creep.
     bool creepThenPivot(Dir d) {
         if (creepEnd_ == 0) {
-            rgb_.setPixelColor(0, rgb_.Color(150, 40, 0));
+            if (DEBUG_LED) rgb_.setPixelColor(0, rgb_.Color(150, 40, 0));
             forward();
             bool wall = distance_.delta() > wallDelta_;
             if (turned(creepMs_) || wall) {
@@ -385,9 +450,9 @@ private:
     }
 
     // Same creep, but the turn stops when BOTH sensors are on lane color c (lined up with the lane)
-    // instead of after a fixed time. Limits: yellow doesn't count before half the normal 90 turn
+    // instead of after a fixed time. Limits: the lane color doesn't count before half the normal 90 turn
     // (a sensor may still be on the stripe edge), and the turn stops at 1.5x the normal 90 time
-    // even without the lane. LED is light blue while turning, like the timed turn.
+    // even without the lane.
     bool creepThenPivotOnto(Dir d, ColorSensor::Surface c) {
         if (creepEnd_ == 0) return creepThenPivot(d);   // the creep part (ends by setting creepEnd_)
         pivot(d);
@@ -404,15 +469,12 @@ private:
         return false;
     }
 
-    // stand still and show the signal color solid, or cycle the rainbow; true when finished
+    // stand still and show the signal color solid; true when finished.
+    // RAINBOW: the received rainbow started when the message arrived (drawSignal), so just stand
+    // still until it ends. If the message came early, it already ended and we go on at once.
     bool signal(SignalColor c) {
         drive_.stop();
-        if (c == RAINBOW) {
-            // hue runs 0..65535 once every rainbowCycleMs_ (uint16_t wraps it around)
-            uint16_t hue = (uint16_t)((millis() - stepStart_) * 65536UL / rainbowCycleMs_);
-            rgb_.setPixelColor(0, rgb_.gamma32(rgb_.ColorHSV(hue, 255, 150)));
-            return turned(signalMs_);
-        }
+        if (c == RAINBOW) return !receivedShowing();
         uint32_t color = (c == WHITE) ? rgb_.Color(150, 150, 150)
                        :                rgb_.Color(100, 0, 150);
         rgb_.setPixelColor(0, color);   // solid: blinking is reserved for low battery
