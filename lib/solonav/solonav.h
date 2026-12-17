@@ -99,7 +99,7 @@ private:
     const unsigned long creepMs_ = 580;   // TODO calibrate: forward time before turning onto a stripe
     const unsigned long seeMs_   = 60;    // TODO tune: a color must be seen this long to count
     const unsigned long yellowMs_ = 150;  // step 3: both sensors yellow this long = the real yellow lane
-    const float wallDelta_       = 0.900f; // distance.delta() above this = wall
+    const float wallDelta_       = 0.950f; // distance.delta() above this = wall
 
     // turn times, named by the direction of the turn (BOT1 pivots left, BOT2 pivots right,
     // except the turn-around which goes the other way)

@@ -112,11 +112,25 @@ public:
     void setBot(Bot botNumber) { botNumber_ = botNumber; }
     Step step() const { return currentStep_; }
 
-    // Bot #2 keeps its IR LED dark until the first message from Bot #1 ("blue lane found"):
-    // our blinking gave Bot #1's distance sensor false walls while it drives toward us.
+    // IR LED dark (no blinking into the other bot's distance sensor) when:
+    //  - Bot #2, until the first message from Bot #1 ("blue lane found"): our blinking gave
+    //    Bot #1's distance sensor false walls while it drives toward us.
+    //  - either bot, while standing still to wait or signal: no wall check there. On 12/14,
+    //    Bot #1 waiting on yellow and Bot #2 turning onto red faced each other and both saw false walls.
+    // Turns keep the LED on, so a reading is ready when the next drive step starts.
     bool irQuiet() const {
-        return botNumber_ == BOT2 && currentStep_ != DONE &&
-               !(gotBlueFound_ || gotAck_ || gotBot1Home_);
+        if (botNumber_ == BOT2 && currentStep_ != DONE &&
+            !(gotBlueFound_ || gotAck_ || gotBot1Home_)) return true;
+        switch (currentStep_) {
+            case B1_SIGNAL_START: case B1_WAIT_RED: case B1_SIGNAL_ACK: case B1_SIGNAL_HOME:
+            case B1_WAIT_BOT2_HOME: case B1_SIGNAL_BOT2_HOME:
+            case B2_WAIT_BLUE: case B2_SIGNAL_START: case B2_WAIT_ACK: case B2_SIGNAL_ACK:
+            case B2_WAIT_RETURNED: case B2_SIGNAL_RETURNED: case B2_SIGNAL_HOME:
+            case STUCK:
+                return true;
+            default:
+                return false;
+        }
     }
 
     void start() {
@@ -260,7 +274,11 @@ private:
     const unsigned long creepMs_ = 580;   // forward time before turning onto a stripe
     const unsigned long seeMs_   = 60;    // a color must be seen this long to count
     const unsigned long yellowMs_ = 150;  // finding the lane: yellow must last this long (edge flickers ~0.1 s)
-    const float wallDelta_       = 0.900f; // distance.delta() above this = wall (or Bot #2)
+    // yellowOptional note: Bot #1 stops in front of Bot #2, so after its 180 it can already be past
+    // yellow; for it, black gap then blue is enough (yellow, if crossed, still restarts the count).
+    // Bot #2 turns at the wall and always crosses yellow, so it keeps yellow, black, red: without
+    // yellow first, a red misread at yellow's edge made it turn onto yellow (12/14).
+    const float wallDelta_       = 0.950f; // distance.delta() above this = wall (or Bot #2)
     const unsigned long turn90LeftMs_   = 1200;
     const unsigned long turn90RightMs_  = 1200;
     const unsigned long turn180LeftMs_  = 2480;   // Bot #2 turn-around
@@ -344,7 +362,7 @@ private:
         currentStep_ = s;
         stepStart_ = millis();
         seenSince_ = 0;
-        passedYellow_ = false;
+        passedYellow_ = (botNumber_ == BOT1);   // Bot #1 only: yellow optional (see yellowOptional note)
         passedBlack_ = false;
         blackSince_ = 0;
         yellowSince_ = 0;
